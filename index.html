@@ -1,0 +1,322 @@
+<!DOCTYPE html>
+<html lang="en">
+<head>
+<meta charset="UTF-8">
+<title>Overthinking</title>
+<style>
+* { margin:0; padding:0; box-sizing:border-box; }
+html,body { background:#000; width:100%; height:100%; display:flex; align-items:center; justify-content:center; overflow:hidden; }
+canvas { display:block; width:100vmin; height:100vmin; }
+</style>
+</head>
+<body>
+<canvas id="c"></canvas>
+<script>
+const canvas = document.getElementById('c');
+const ctx = canvas.getContext('2d');
+const S = 800;
+canvas.width = S; canvas.height = S;
+const CX = S/2, CY = S/2;
+
+const sequence = ["GO","WHY","DON'T GO","WAIT","NO","GO","WHY"];
+const cloudWords = [
+  "think","loop","again","why","wait","maybe","stop",
+  "think","loop","again","why","wait","maybe","stop",
+  "think","loop","again","why","wait","maybe","stop",
+  "think again","why though","wait no","maybe not","stop stop",
+  "but why","loop again","can't stop","think think","why why",
+  "over","and","over","again","just","stop","but","why",
+];
+
+// Phases: 'clutter' | 'focus' | 'tunnel' | 'flash' | 'collapse'
+let seqIndex = 0;
+let phase = 'clutter';
+let phaseT = 0;
+const DUR = { clutter:2.8, focus:0.9, tunnel:5.0, flash:0.01, collapse:4.7 };
+let inverted = false;
+let elapsed = 0;
+
+function easeOut(t){ return 1-Math.pow(1-t,3); }
+function easeIn(t){ return t*t*t; }
+function easeIO(t){ return t<0.5?4*t*t*t:(t-1)*(2*t-2)*(2*t-2)+1; }
+function clamp(v,a,b){ return Math.max(a,Math.min(b,v)); }
+
+// ── Floating word particles ──
+const NUM = 120;
+let parts = [];
+
+function spawnPart(i){
+  const margin = 60;
+  return {
+    x: margin + Math.random()*(S-margin*2),
+    y: margin + Math.random()*(S-margin*2),
+    vx: (Math.random()-0.5)*3.5,
+    vy: (Math.random()-0.5)*3.5,
+    word: cloudWords[Math.floor(Math.random()*cloudWords.length)],
+    sz: 8 + Math.random()*16,
+    rot: (Math.random()-0.5)*0.5,
+    alpha: 0.4 + Math.random()*0.6,
+    ox: Math.random()*Math.PI*2,
+    oy: Math.random()*Math.PI*2,
+    oscSpd: 0.3+Math.random()*0.5,
+  };
+}
+function resetParts(){ parts=[]; for(let i=0;i<NUM;i++) parts.push(spawnPart(i)); }
+resetParts();
+
+function updateParts(dt){
+  for(const p of parts){
+    p.x += p.vx + Math.sin(elapsed*p.oscSpd*4+p.ox)*1.8;
+    p.y += p.vy + Math.cos(elapsed*p.oscSpd*4+p.oy)*1.8;
+    if(p.x < -100) p.x = S+50;
+    if(p.x > S+100) p.x = -50;
+    if(p.y < -40) p.y = S+20;
+    if(p.y > S+40) p.y = -20;
+  }
+}
+
+// ── Draw floating clutter ──
+function drawClutter(alpha){
+  const fg = inverted?'#000000':'#ffffff';
+  for(const p of parts){
+    ctx.save();
+    ctx.translate(p.x, p.y);
+    ctx.rotate(p.rot);
+    ctx.globalAlpha = p.alpha * alpha;
+    ctx.fillStyle = fg;
+    ctx.font = "700 "+p.sz+"px Helvetica Neue,Helvetica,sans-serif";
+    ctx.textAlign = 'center';
+    ctx.textBaseline = 'middle';
+    ctx.fillText(p.word, 0, 0);
+    ctx.restore();
+  }
+  ctx.globalAlpha = 1;
+}
+
+// ── TUNNEL with clockwise rolling text ──
+const ROLL_SPEED = 40; // px per second at the outermost ring
+
+function drawTunnel(progress, word){
+  const fgV = inverted?0:255;
+  ctx.fillStyle = inverted?'#ffffff':'#000000';
+  ctx.fillRect(0,0,S,S);
+
+  const N = 22;
+  const zoom = Math.pow(clamp(progress,0,1), 1.8);
+
+  // Global roll offset — clockwise: top→right, bottom→left, left→up, right→down
+  const rollOffset = elapsed * ROLL_SPEED;
+
+  function ringRect(norm){
+    const persp = norm * norm * norm;
+    const w = persp * S * 0.99;
+    const h = persp * S * 0.97;
+    return {x:CX-w/2, y:CY-h/2, x2:CX+w/2, y2:CY+h/2, w, h};
+  }
+
+  for(let i=N; i>=1; i--){
+    const zoomScale = 1.0 + zoom * 1.2;
+    const n0raw = (i / N) * zoomScale;       // unclamped — used for offset continuity
+    const n1raw = ((i-1) / N) * zoomScale;
+    let n0 = Math.min(n0raw, 1.0);
+    let n1 = Math.min(n1raw, 1.0);
+    if(n0 <= 0.01) continue;
+    if(n1 >= n0) continue;
+
+    const ro = ringRect(n0);
+    const ri = ringRect(n1);
+    if(ro.w < 4 || ri.w < 0) continue;
+
+    const bright = n0;
+    const alpha = clamp(0.4 + bright * 0.6, 0.3, 1.0);
+    const v = Math.round(fgV * Math.pow(bright, 0.5));
+    const col = "rgba("+v+","+v+","+v+","+alpha+")";
+
+    // Use unclamped n0raw so outer rings have continuous scroll — no jump/reset
+    const ringOffset = rollOffset * n0raw;
+
+    // ── TOP strip — scrolls RIGHT ──
+    const tH = ri.y - ro.y;
+    if(tH >= 2){
+      const fz = Math.max(5, tH * 0.82);
+      ctx.save();
+      ctx.beginPath();
+      ctx.moveTo(ro.x,ro.y); ctx.lineTo(ro.x2,ro.y);
+      ctx.lineTo(ri.x2,ri.y); ctx.lineTo(ri.x,ri.y);
+      ctx.closePath(); ctx.clip();
+      ctx.font = "900 "+fz+"px Helvetica Neue,Helvetica,sans-serif";
+      ctx.fillStyle = col; ctx.textBaseline='middle'; ctx.textAlign='left';
+      const wm = Math.max(1, ctx.measureText(word+" ").width);
+      const ty = ro.y + tH*0.5;
+      const startX = ro.x + ((ringOffset % wm) + wm) % wm - wm;
+      for(let c=0; c<Math.ceil((ro.x2-ro.x)/wm)+3; c++){
+        ctx.fillText(word+" ", startX + c*wm, ty);
+      }
+      ctx.restore();
+    }
+
+    // ── BOTTOM strip — scrolls LEFT ──
+    const bH = ro.y2 - ri.y2;
+    if(bH >= 2){
+      const fz = Math.max(5, bH * 0.82);
+      ctx.save();
+      ctx.beginPath();
+      ctx.moveTo(ri.x,ri.y2); ctx.lineTo(ri.x2,ri.y2);
+      ctx.lineTo(ro.x2,ro.y2); ctx.lineTo(ro.x,ro.y2);
+      ctx.closePath(); ctx.clip();
+      ctx.font = "900 "+fz+"px Arial Black,Arial,sans-serif";
+      ctx.fillStyle = col; ctx.textBaseline='middle'; ctx.textAlign='left';
+      const wm = Math.max(1, ctx.measureText(word+" ").width);
+      const ty = ri.y2 + bH*0.5;
+      const startX = ro.x + ((-ringOffset % wm) + wm) % wm - wm;
+      for(let c=0; c<Math.ceil((ro.x2-ro.x)/wm)+3; c++){
+        ctx.fillText(word+" ", startX + c*wm, ty);
+      }
+      ctx.restore();
+    }
+
+    // ── LEFT strip — scrolls UP ──
+    const lW = ri.x - ro.x;
+    if(lW >= 2){
+      const fz = Math.max(5, lW * 0.82);
+      ctx.save();
+      ctx.beginPath();
+      ctx.moveTo(ro.x,ro.y); ctx.lineTo(ri.x,ri.y);
+      ctx.lineTo(ri.x,ri.y2); ctx.lineTo(ro.x,ro.y2);
+      ctx.closePath(); ctx.clip();
+      ctx.font = "900 "+fz+"px Arial Black,Arial,sans-serif";
+      ctx.fillStyle = col; ctx.textBaseline='middle'; ctx.textAlign='left';
+      const wm = Math.max(1, ctx.measureText(word+" ").width);
+      const tx = ro.x + lW*0.5;
+      const startY = ro.y + ((-ringOffset % wm) + wm) % wm - wm;
+      for(let r=0; r<Math.ceil((ro.y2-ro.y)/wm)+3; r++){
+        ctx.save();
+        ctx.translate(tx, startY + r*wm + wm*0.5);
+        ctx.rotate(-Math.PI/2);
+        ctx.fillText(word+" ", -wm*0.5, 0);
+        ctx.restore();
+      }
+      ctx.restore();
+    }
+
+    // ── RIGHT strip — scrolls DOWN ──
+    const rW = ro.x2 - ri.x2;
+    if(rW >= 2){
+      const fz = Math.max(5, rW * 0.82);
+      ctx.save();
+      ctx.beginPath();
+      ctx.moveTo(ri.x2,ri.y); ctx.lineTo(ro.x2,ro.y);
+      ctx.lineTo(ro.x2,ro.y2); ctx.lineTo(ri.x2,ri.y2);
+      ctx.closePath(); ctx.clip();
+      ctx.font = "900 "+fz+"px Arial Black,Arial,sans-serif";
+      ctx.fillStyle = col; ctx.textBaseline='middle'; ctx.textAlign='left';
+      const wm = Math.max(1, ctx.measureText(word+" ").width);
+      const tx = ri.x2 + rW*0.5;
+      const startY = ro.y + ((ringOffset % wm) + wm) % wm - wm;
+      for(let r=0; r<Math.ceil((ro.y2-ro.y)/wm)+3; r++){
+        ctx.save();
+        ctx.translate(tx, startY + r*wm + wm*0.5);
+        ctx.rotate(Math.PI/2);
+        ctx.fillText(word+" ", -wm*0.5, 0);
+        ctx.restore();
+      }
+      ctx.restore();
+    }
+  }
+
+  // Center glow
+  const glowR = 25 + 80*zoom;
+  const grd = ctx.createRadialGradient(CX,CY,0, CX,CY,glowR*3);
+  if(!inverted){
+    grd.addColorStop(0,'rgba(255,255,255,1)');
+    grd.addColorStop(0.15,'rgba(255,255,255,0.95)');
+    grd.addColorStop(0.5,'rgba(255,255,255,0.08)');
+    grd.addColorStop(1,'rgba(0,0,0,0)');
+  } else {
+    grd.addColorStop(0,'rgba(0,0,0,1)');
+    grd.addColorStop(0.15,'rgba(0,0,0,0.95)');
+    grd.addColorStop(0.5,'rgba(0,0,0,0.08)');
+    grd.addColorStop(1,'rgba(255,255,255,0)');
+  }
+  ctx.fillStyle=grd;
+  ctx.beginPath(); ctx.arc(CX,CY,glowR*3,0,Math.PI*2); ctx.fill();
+}
+
+function drawVignette(){
+  const v=inverted?[255,255,255]:[0,0,0];
+  const g=ctx.createRadialGradient(CX,CY,S*0.3,CX,CY,S*0.73);
+  g.addColorStop(0,"rgba("+v[0]+","+v[1]+","+v[2]+",0)");
+  g.addColorStop(1,"rgba("+v[0]+","+v[1]+","+v[2]+",0.72)");
+  ctx.fillStyle=g; ctx.fillRect(0,0,S,S);
+}
+
+// ── Main render ──
+let last=null;
+function tick(now){
+  if(!last) last=now;
+  const dt=Math.min((now-last)/1000,0.05); last=now;
+  elapsed+=dt;
+  phaseT=clamp(phaseT+dt/DUR[phase],0,1);
+
+  const bg=inverted?'#ffffff':'#000000';
+  const fg=inverted?'#000000':'#ffffff';
+  const word=sequence[seqIndex];
+
+  if(phase==='clutter'){
+    ctx.fillStyle=bg; ctx.fillRect(0,0,S,S);
+    const fadeIn=clamp(phaseT*4,0,1);
+    drawClutter(fadeIn);
+    drawVignette();
+    updateParts(dt);
+
+  } else if(phase==='focus'){
+    ctx.fillStyle=bg; ctx.fillRect(0,0,S,S);
+    const clutterFade=1-easeIn(phaseT);
+    drawClutter(clutterFade);
+    const wordScale=easeOut(phaseT);
+    const sz=30+60*wordScale;
+    ctx.save();
+    ctx.globalAlpha=wordScale;
+    ctx.fillStyle=fg;
+    ctx.font="900 "+sz+"px Arial Black,Arial,sans-serif";
+    ctx.textAlign='center'; ctx.textBaseline='middle';
+    ctx.fillText(word,CX,CY);
+    ctx.restore();
+    drawVignette();
+    updateParts(dt);
+
+  } else if(phase==='tunnel'){
+    drawTunnel(phaseT,word);
+    drawVignette();
+
+  } else if(phase==='flash'){
+    drawTunnel(1,word);
+
+  } else if(phase==='collapse'){
+    drawTunnel(1-Math.pow(clamp(phaseT,0,1), 1.8),word);
+    const clutterIn = clamp((phaseT-0.98)/0.02, 0, 1) * 0.4;
+    if(clutterIn > 0) drawClutter(clutterIn);
+    drawVignette();
+    updateParts(dt);
+  }
+
+  // Phase transitions
+  if(phaseT>=1){
+    phaseT=0;
+    if(phase==='clutter')       phase='focus';
+    else if(phase==='focus')    phase='tunnel';
+    else if(phase==='tunnel')   phase='flash';
+    else if(phase==='flash'){   inverted=!inverted; phase='collapse'; }
+    else if(phase==='collapse'){
+      seqIndex=(seqIndex+1)%sequence.length;
+      resetParts();
+      phase='clutter';
+    }
+  }
+
+  requestAnimationFrame(tick);
+}
+requestAnimationFrame(tick);
+</script>
+</body>
+</html>
